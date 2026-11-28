@@ -1,0 +1,381 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080a0f">
+<title>NOVA AI</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080a0f;color:#f1f5fa;font-family:Arial,sans-serif}
+header{height:65px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;background:#111925;border-bottom:1px solid #263447}
+.logo{font-size:25px;font-weight:bold;letter-spacing:3px;color:#56baff}
+.version{font-size:11px;color:#8498ae}
+#status{padding:11px 16px;color:#8da5bd;font-size:12px}
+#chat{height:calc(100dvh - 180px);overflow-y:auto;padding:15px}
+.message{max-width:90%;padding:13px 15px;margin-bottom:12px;border-radius:14px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}
+.user{background:#17486c;margin-left:auto}
+.bot{background:#18212e;margin-right:auto}
+.botname{font-size:11px;color:#64bdff;font-weight:bold;margin-bottom:6px}
+footer{position:fixed;bottom:0;left:0;right:0;padding:12px;background:#111925;border-top:1px solid #263447}
+.inputrow{display:flex;gap:8px}
+input{flex:1;min-width:0;padding:14px;background:#1b2635;color:white;border:1px solid #35465c;border-radius:12px;font-size:15px;outline:none}
+button{border:0;border-radius:11px;background:#168bd0;color:white;padding:0 18px;font-size:18px}
+button:disabled{opacity:.4}
+.tools{display:flex;gap:8px;margin-top:9px}
+.tools button{flex:1;padding:10px;background:#263449;font-size:12px}
+#diagnostic{display:none;margin:10px;padding:12px;background:#301c22;border:1px solid #7d3543;border-radius:10px;color:#ffb7c0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+
+<header>
+<div class="logo">NOVA</div>
+<div class="version">CORE 3.2</div>
+</header>
+
+<div id="status">Запуск NOVA...</div>
+<div id="diagnostic"></div>
+<main id="chat"></main>
+
+<footer>
+<div class="inputrow">
+<input id="message" placeholder="Напиши NOVA..." autocomplete="off">
+<button id="send">➤</button>
+</div>
+<div class="tools">
+<button id="clear">Очистить историю</button>
+<button id="newchat">Новый диалог</button>
+</div>
+</footer>
+
+<script>
+"use strict";
+
+const API = "https://merciful.ai/api";
+const STORAGE = "nova_core_32_history";
+
+const clientId = "nova_" +
+(typeof crypto !== "undefined" && crypto.randomUUID
+? crypto.randomUUID()
+: Math.random().toString(36).slice(2) + Date.now());
+
+const chat = document.getElementById("chat");
+const input = document.getElementById("message");
+const send = document.getElementById("send");
+const status = document.getElementById("status");
+const diagnostic = document.getElementById("diagnostic");
+
+let room = null;
+let busy = false;
+let history = [];
+
+const SYSTEM_PROMPT = `
+Ты — NOVA, ИИ-помощник приложения NOVA.
+
+СОЗДАТЕЛЬ:
+Собеседник — создатель и главный разработчик приложения NOVA.
+Он придумал название, проект, интерфейс и написал программный код.
+Он определяет функции и развитие приложения.
+Не утверждай, что он создал внешнюю языковую модель или API.
+
+ЛИЧНОСТЬ:
+Твоё имя NOVA.
+Основной язык — русский.
+Общайся естественно, дружелюбно и умно.
+Не представляйся в каждом сообщении.
+Не выдумывай факты.
+Учитывай историю разговора.
+Помогай с программированием, наукой, технологиями и обычными вопросами.
+Отвечай по существу.
+`;
+
+function setStatus(value){
+status.textContent = String(value);
+}
+
+function showError(value){
+diagnostic.style.display = "block";
+diagnostic.textContent = "ОШИБКА:\n" + String(value);
+}
+
+function hideError(){
+diagnostic.style.display = "none";
+diagnostic.textContent = "";
+}
+
+function addMessage(value,type){
+const element = document.createElement("div");
+element.className = "message " + type;
+
+if(type === "bot"){
+const name = document.createElement("div");
+name.className = "botname";
+name.textContent = "NOVA";
+element.appendChild(name);
+}
+
+const content = document.createElement("div");
+content.textContent = String(value);
+element.appendChild(content);
+
+chat.appendChild(element);
+chat.scrollTop = chat.scrollHeight;
+
+return content;
+}
+
+function saveHistory(){
+try{
+localStorage.setItem(STORAGE,JSON.stringify(history));
+}catch(error){
+console.warn("History save error:",error);
+}
+}
+
+function loadHistory(){
+try{
+const saved = JSON.parse(localStorage.getItem(STORAGE) || "[]");
+if(Array.isArray(saved)){
+history = saved.filter(item =>
+item &&
+typeof item.text === "string" &&
+(item.role === "user" || item.role === "assistant")
+).slice(-30);
+}
+}catch(error){
+history = [];
+}
+}
+
+function remember(role,text){
+history.push({role,text});
+history = history.slice(-30);
+saveHistory();
+}
+
+function renderHistory(){
+chat.innerHTML = "";
+
+if(history.length === 0){
+addMessage("Привет! Я NOVA. Чем могу помочь?","bot");
+return;
+}
+
+for(const item of history){
+addMessage(item.text,item.role === "user" ? "user" : "bot");
+}
+}
+
+async function apiRequest(url,options){
+let response;
+
+try{
+response = await fetch(url,options);
+}catch(error){
+throw new Error(
+"Ошибка сети или блокировка браузером.\n" +
+"Подробности: " + (error.message || String(error))
+);
+}
+
+const raw = await response.text();
+let data;
+
+try{
+data = JSON.parse(raw);
+}catch(error){
+throw new Error(
+"Сервер вернул не JSON.\nHTTP: " +
+response.status + "\n" + raw.slice(0,500)
+);
+}
+
+if(!response.ok){
+throw new Error(
+"HTTP " + response.status + ": " +
+String(data.error || data.message || raw).slice(0,500)
+);
+}
+
+return data;
+}
+
+async function createRoom(){
+setStatus("Создание диалога...");
+
+const data = await apiRequest(API + "/chat-rooms",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({client_id:clientId})
+});
+
+if(!data.id || !data.access_token){
+throw new Error("API не вернул id или access_token комнаты.");
+}
+
+room = data;
+}
+
+async function createJob(message){
+if(!room){
+await createRoom();
+}
+
+const headers = {
+"Content-Type":"application/json",
+"X-Access-Token":room.access_token,
+"X-Client-Id":clientId
+};
+
+const conversation = history.slice(-20).map(item =>
+(item.role === "user" ? "Создатель" : "NOVA") +
+": " + item.text
+).join("\n\n");
+
+const prompt =
+SYSTEM_PROMPT +
+"\n\nИСТОРИЯ ДИАЛОГА:\n" + conversation +
+"\n\nНОВОЕ СООБЩЕНИЕ:\n" + message;
+
+setStatus("Отправка запроса...");
+
+const job = await apiRequest(API + "/jobs",{
+method:"POST",
+headers,
+body:JSON.stringify({
+prompt,
+job_type:"txt2txt",
+client_id:clientId,
+chat_room_id:room.id
+})
+});
+
+if(!job.id){
+throw new Error("API не вернул ID задачи: " + JSON.stringify(job));
+}
+
+return {job,headers};
+}
+
+async function waitForAnswer(job,headers){
+const deadline = Date.now() + 180000;
+
+while(Date.now() < deadline){
+await new Promise(resolve => setTimeout(resolve,2000));
+
+const data = await apiRequest(
+API + "/jobs/" + encodeURIComponent(job.id),
+{headers}
+);
+
+if(data.status === "completed"){
+const answer = data.result?.text_data;
+
+if(typeof answer !== "string" || !answer.trim()){
+throw new Error("Задача завершена, но ответ пустой.");
+}
+
+return answer;
+}
+
+if(data.status === "failed" || data.status === "abandoned"){
+throw new Error(
+"Генерация не удалась: " + JSON.stringify(data).slice(0,500)
+);
+}
+
+setStatus("NOVA думает...");
+}
+
+throw new Error("Время ожидания ответа истекло.");
+}
+
+async function askAI(message){
+const result = await createJob(message);
+return await waitForAnswer(result.job,result.headers);
+}
+
+async function sendMessage(){
+const message = input.value.trim();
+
+if(!message || busy) return;
+
+busy = true;
+send.disabled = true;
+input.disabled = true;
+hideError();
+
+input.value = "";
+addMessage(message,"user");
+
+const answerElement = addMessage("Думаю...","bot");
+
+remember("user",message);
+setStatus("NOVA обрабатывает сообщение...");
+
+try{
+const answer = await askAI(message);
+
+answerElement.textContent = answer;
+remember("assistant",answer);
+setStatus("NOVA готова");
+
+}catch(error){
+const details = error && error.message
+? error.message
+: String(error);
+
+answerElement.textContent = "Не удалось получить ответ.";
+showError(details);
+setStatus("Ошибка подключения");
+console.error("NOVA error:",error);
+
+}finally{
+busy = false;
+send.disabled = false;
+input.disabled = false;
+input.focus();
+chat.scrollTop = chat.scrollHeight;
+}
+}
+
+function clearChat(){
+history = [];
+saveHistory();
+renderHistory();
+hideError();
+setStatus("История очищена");
+}
+
+function newChat(){
+history = [];
+room = null;
+saveHistory();
+renderHistory();
+hideError();
+setStatus("Новый диалог");
+}
+
+send.addEventListener("click",sendMessage);
+
+input.addEventListener("keydown",event=>{
+if(event.key === "Enter"){
+sendMessage();
+}
+});
+
+document.getElementById("clear").addEventListener("click",clearChat);
+document.getElementById("newchat").addEventListener("click",newChat);
+
+function start(){
+loadHistory();
+renderHistory();
+setStatus("NOVA Core 3.2 • Готова");
+}
+
+start();
+</script>
+</body>
+</html>
